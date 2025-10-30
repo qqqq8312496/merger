@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>多表格合并工具 (V4 - 双下载版)</title>
+    
+    <script src="xlsx.full.min.js"></script>
+
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            margin: 0; padding: 20px; background-color: #f4f7f6; color: #333;
+        }
+        .container {
+            max-width: 1000px; margin: 0 auto; background: #fff;
+            padding: 25px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+        }
+        h1 { text-align: center; color: #2c3e50; }
+        
+        #drop-zone {
+            border: 3px dashed #3498db; border-radius: 8px; padding: 40px;
+            text-align: center; color: #3498db; font-size: 1.2em;
+            background-color: #fafdff; cursor: pointer; transition: background-color 0.2s ease, border-color 0.2s ease;
+        }
+        #drop-zone.drag-over { background-color: #eaf5fc; border-color: #2980b9; }
+        #file-input { display: none; }
+        
+        .button-group { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 15px; }
+        button {
+            padding: 10px 15px; border: none; border-radius: 4px; cursor: pointer;
+            font-size: 14px; font-weight: 600; transition: background-color 0.2s ease; flex-grow: 1;
+        }
+        
+        #merge-button-single { background-color: #3498db; color: white; }
+        #merge-button-single:hover { background-color: #2980b9; }
+        
+        #merge-button-multi { background-color: #2ecc71; color: white; }
+        #merge-button-multi:hover { background-color: #27ae60; }
+
+        #clear-button { background-color: #e74c3c; color: white; }
+        
+        /* V4 变更：
+          我们不再需要复制按钮了，因为两个功能都是下载。
+          为了布局，我们注释掉它，但保留 #copy-button 的样式以防万一 
+        */
+        #copy-button {
+            background-color: #f39c12; color: white;
+            display: none; /* 永久隐藏 */
+        }
+
+        #status-area {
+            margin-top: 15px; padding: 10px; background: #ecf0f1;
+            border-radius: 4px; border-left: 5px solid #3498db; min-height: 50px;
+        }
+        #status-list div { margin-bottom: 5px; }
+
+        /* V4 变更：结果区域现在只是一个消息提示板 */
+        #output-area {
+            margin-top: 20px;
+            padding: 15px;
+            background: #fafafa;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            text-align: center;
+        }
+
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>多表格合并工具 (V4 - 双下载版)</h1>
+        <p><strong>使用方法：</strong></p>
+        <ol>
+            <li>将你的 Excel (.xlsx) 或 .csv 文件 **拖拽** 或 **点击选择** 到下面的虚线框中。</li>
+            <li>文件列表会显示在下方。</li>
+            <li>点击任一“合并”按钮，将直接下载合并后的 Excel 文件。</li>
+        </ol>
+
+        <div id="drop-zone">
+            <p>将表格文件拖到此处，或点击选择文件</p>
+            <small>(支持 .xlsx, .xls, .csv, .txt 等)</small>
+            <input type="file" id="file-input" multiple>
+        </div>
+
+        <div id="status-area">
+            <strong>待合并文件列表:</strong>
+            <div id="status-list"></div>
+        </div>
+
+        <div class="button-group">
+            <button id="merge-button-single">功能 1: 合并到 1 张工作表 (下载)</button>
+            <button id="merge-button-multi">功能 2: 合并为多工作表 (下载)</button>
+        </div>
+        <div class="button-group">
+            <button id="clear-button">清空所有</button>
+            </div>
+
+        <div class="output-section">
+            <label>合并结果:</label>
+            <div id="output-area">
+                <p>尚未生成结果。</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let tablesToMerge = []; // 存储 { name, workbook }
+
+        // 获取 DOM 元素
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const statusList = document.getElementById('status-list');
+        const mergeButtonSingle = document.getElementById('merge-button-single');
+        const mergeButtonMulti = document.getElementById('merge-button-multi');
+        const clearButton = document.getElementById('clear-button');
+        const outputArea = document.getElementById('output-area');
+        // const copyButton = document.getElementById('copy-button'); // V4: 不再需要
+
+        // --- 事件监听 (不变) ---
+        dropZone.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+        dropZone.addEventListener('drop', (e) => { e.preventDefault(); dropZone.classList.remove('drag-over'); handleFiles(e.dataTransfer.files); });
+
+        /**
+         * 核心处理函数 (不变)
+         */
+        function handleFiles(files) {
+            if (files.length === 0) return;
+            Array.from(files).forEach(file => {
+                const reader = new FileReader();
+                const fileName = file.name;
+                reader.onload = (e) => {
+                    const data = e.target.result;
+                    let workbook;
+                    if (typeof XLSX === 'undefined') {
+                        statusList.innerHTML = `<div style="color: red;">❌ 错误：XLSX 库未加载。请确保 xlsx.full.min.js 文件和 hebing.html 在同一文件夹下。</div>`;
+                        return;
+                    }
+                    try {
+                        workbook = XLSX.read(data, { type: 'binary', cellStyles: true, bookSST: true });
+                        tablesToMerge.push({ name: fileName, workbook: workbook });
+                        const sheetCount = workbook.SheetNames.length;
+                        statusList.innerHTML += `<div>✔️ 已添加: <strong>${fileName}</strong> (${sheetCount} 个工作表)</div>`;
+                    } catch (err) {
+                        console.error(err);
+                        statusList.innerHTML += `<div style="color: red;">❌ 文件 ${fileName} 解析失败.</div>`;
+                    }
+                };
+                reader.readAsBinaryString(file);
+            });
+        }
+
+        // --- 按钮功能 ---
+
+        /**
+         * V4 变更: 功能 1 -> 直接下载
+         */
+        mergeButtonSingle.addEventListener('click', () => {
+            if (tablesToMerge.length === 0) { alert('请至少添加一个文件！'); return; }
+            if (typeof XLSX === 'undefined') { alert('XLSX 库未加载。请刷新页面重试。'); return; }
+
+            let allProcessedSheets = [];
+            let maxCols = 0;
+
+            // 步骤 1: 提取纯数据
+            tablesToMerge.forEach(table => {
+                const fileName = table.name;
+                const workbook = table.workbook;
+                workbook.SheetNames.forEach(sheetName => {
+                    const worksheet = workbook.Sheets[sheetName];
+                    const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+                    rows.forEach(row => { if (row.length > maxCols) maxCols = row.length; });
+                    allProcessedSheets.push({
+                        name: `${fileName} - ${sheetName}`,
+                        rows: rows
+                    });
+                });
+            });
+
+            // 步骤 2: 构建最终的数据数组 (用于生成Excel)
+            let finalDataArray = [];
+            let hasHeader = false;
+
+            allProcessedSheets.forEach((sheet, sheetIndex) => {
+                const sourceName = sheet.name;
+                sheet.rows.forEach((row, rowIndex) => {
+                    if (row.length === 0) return; // 跳过空行
+
+                    // 复制行数据并补齐
+                    let newRow = row.slice(); // 复制
+                    for (let i = row.length; i < maxCols; i++) {
+                        newRow.push(''); // 补齐空单元格
+                    }
+                    
+                    // 添加来源列数据
+                    newRow.push(sourceName); 
+
+                    // 处理表头
+                    if (sheetIndex === 0 && rowIndex === 0) {
+                        newRow[newRow.length - 1] = "来源 (Source)"; // 将最后一列的表头改为"来源"
+                        finalDataArray.push(newRow); // 添加表头行
+                        hasHeader = true;
+                    } 
+                    else if (hasHeader && rowIndex === 0) {
+                        // 跳过其他表的表头
+                    } 
+                    else {
+                        // 添加数据行
+                        finalDataArray.push(newRow);
+                    }
+                });
+            });
+
+            // 步骤 3: 创建新工作簿并下载
+            try {
+                const newWorksheet = XLSX.utils.aoa_to_sheet(finalDataArray);
+                const newWorkbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(newWorkbook, newWorksheet, 'Merged_Data');
+                
+                // 触发下载
+                XLSX.writeFile(newWorkbook, 'Merged_Single_Sheet.xlsx');
+                
+                // V4 变更: 更新UI提示
+                outputArea.innerHTML = `<p style="color: #3498db; font-weight: bold;">✅ 已成功生成 "Merged_Single_Sheet.xlsx" 并触发下载。</p>`;
+                // copyButton.style.display = 'none'; // V4: 复制按钮已移除
+
+            } catch (err) {
+                console.error(err);
+                outputArea.innerHTML = `<p style="color: red;">❌ 生成文件失败: ${err.message}</p>`;
+            }
+        });
+
+        /**
+         * 功能 2 (不变)
+         */
+        mergeButtonMulti.addEventListener('click', () => {
+            if (tablesToMerge.length === 0) { alert('请至少添加一个文件！'); return; }
+            if (typeof XLSX === 'undefined') { alert('XLSX 库未加载。请刷新页面重试。'); return; }
+
+            const newWorkbook = XLSX.utils.book_new();
+            const createdSheetNames = {};
+
+            tablesToMerge.forEach(table => {
+                const fileName = table.name.replace(/\.xlsx?$|\.csv$/, ''); // 移除扩展名
+                const workbook = table.workbook;
+
+                workbook.SheetNames.forEach(sheetName => {
+                    const worksheet = workbook.Sheets[sheetName];
+                    
+                    let baseName = `${fileName} - ${sheetName}`;
+                    if (baseName.length > 31) baseName = baseName.substring(0, 31);
+                    
+                    let newSheetName = baseName;
+                    let counter = 2;
+                    while (createdSheetNames[newSheetName]) {
+                        newSheetName = `${baseName.substring(0, 28)}(${counter})`;
+                        counter++;
+                    }
+                    createdSheetNames[newSheetName] = true;
+
+                    XLSX.utils.book_append_sheet(newWorkbook, worksheet, newSheetName);
+                });
+            });
+
+            try {
+                XLSX.writeFile(newWorkbook, 'Merged_Multi_Sheet.xlsx', { bookSST: true });
+                // V4 变更: 更新UI提示
+                outputArea.innerHTML = `<p style="color: #2ecc71; font-weight: bold;">✅ 已成功生成 "Merged_Multi_Sheet.xlsx" 并触发下载。</p>`;
+                // copyButton.style.display = 'none'; // V4: 复制按钮已移除
+
+            } catch (err) {
+                console.error(err);
+                outputArea.innerHTML = `<p style="color: red;">❌ 生成文件失败: ${err.message}</p>`;
+            }
+        });
+
+        // --- 清空功能 (不变) ---
+        clearButton.addEventListener('click', () => {
+            tablesToMerge = [];
+            statusList.innerHTML = '';
+            outputArea.innerHTML = '<p>已清空。请重新添加文件。</p>';
+            fileInput.value = '';
+            // copyButton.style.display = 'none'; // V4: 复制按钮已移除
+        });
+
+    </script>
+</body>
+</html>
